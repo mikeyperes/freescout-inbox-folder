@@ -119,11 +119,20 @@ class InboxFolderServiceProvider extends ServiceProvider
                 ->whereIn('status', [Conversation::STATUS_ACTIVE, Conversation::STATUS_PENDING]);
 
             // Re-apply assigned-only restriction. The core applies it to the old
-            // query (which we just discarded), so we must apply it ourselves.
-            if (!\Helper::isConsole()) {
+            // query (which we just discarded), so include both primary assignments
+            // and follower/watch assignments in the replacement query.
+            if (!\Helper::isConsole() || auth()->user()) {
                 $user = auth()->user();
                 if ($user && $user->id == $userId && $user->canSeeOnlyAssignedConversations()) {
-                    $newQuery->where('user_id', $userId);
+                    $newQuery->where(function ($scope) use ($userId) {
+                        $scope->where('conversations.user_id', $userId)
+                            ->orWhereExists(function ($followerQuery) use ($userId) {
+                                $followerQuery->select(\DB::raw(1))
+                                    ->from('followers')
+                                    ->whereColumn('followers.conversation_id', 'conversations.id')
+                                    ->where('followers.user_id', $userId);
+                            });
+                    });
                 }
             }
 
@@ -155,7 +164,7 @@ class InboxFolderServiceProvider extends ServiceProvider
                 return $count;
             }
 
-            if (\Helper::isConsole()) {
+            if (\Helper::isConsole() && !auth()->user()) {
                 return $count;
             }
 
@@ -168,9 +177,17 @@ class InboxFolderServiceProvider extends ServiceProvider
                 ->where('state', Conversation::STATE_PUBLISHED)
                 ->whereIn('status', [Conversation::STATUS_ACTIVE, Conversation::STATUS_PENDING]);
 
-            // For restricted users, only count their assigned conversations
+            // For restricted users, count assigned and watched conversations.
             if ($user->canSeeOnlyAssignedConversations()) {
-                $query->where('user_id', $user->id);
+                $query->where(function ($scope) use ($user) {
+                    $scope->where('conversations.user_id', $user->id)
+                        ->orWhereExists(function ($followerQuery) use ($user) {
+                            $followerQuery->select(\DB::raw(1))
+                                ->from('followers')
+                                ->whereColumn('followers.conversation_id', 'conversations.id')
+                                ->where('followers.user_id', $user->id);
+                        });
+                });
             }
 
             return $query->count();
